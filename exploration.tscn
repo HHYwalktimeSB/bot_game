@@ -1,0 +1,52 @@
+[gd_scene format=3]
+
+
+[ext_resource type="Script" path="res://exploration.gd" id="2"]
+
+[sub_resource type="Environment" id="Day"]
+background_mode = 1
+background_color = Color(0.61, 0.74, 0.83, 1)
+ambient_light_source = 2
+ambient_light_color = Color(0.75, 0.8, 0.9, 1)
+ambient_light_energy = 0.55
+fog_enabled = true
+fog_mode = 1
+fog_depth_begin = 32.0
+fog_depth_end = 62.0
+fog_density = 1.0
+fog_light_color = Color(0.61, 0.74, 0.83, 1)
+
+[node name="Exploration" type="Node3D"]
+script = ExtResource("2")
+save_slot = "user://exploration"
+
+[node name="Camera" type="Camera3D" parent="."]
+current = true
+
+[node name="Sun" type="DirectionalLight3D" parent="."]
+rotation_degrees = Vector3(-50, -30, 0)
+shadow_enabled = true
+directional_shadow_max_distance = 120.0
+
+[node name="HUD" type="Label" parent="."]
+offset_left = 18.0
+offset_top = 16.0
+theme_override_font_sizes/font_size = 16
+theme_override_colors/font_shadow_color = Color(0,0,0,1)
+theme_override_colors/font_outline_color = Color(0,0,0,0.6)
+theme_override_constants/outline_size = 4
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Day")
+
+[node name="Reticle" type="Label" parent="."]
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_colors/font_shadow_color = Color(0, 0, 0, 1)
+text = "+"
+

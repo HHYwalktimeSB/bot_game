@@ -1,0 +1,6 @@
+[configuration]
+entry_symbol = "bot_physics_init"
+compatibility_minimum = "4.7"
+
+[libraries]
+windows.x86_64 = "res://bin/bot_physics.dll"

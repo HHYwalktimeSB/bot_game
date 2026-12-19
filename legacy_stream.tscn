@@ -1,0 +1,22 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://legacy_stream.gd" id="1"]
+
+[node name="StreamingDemo" type="Node3D"]
+script = ExtResource("1")
+
+[node name="Camera" type="Camera3D" parent="."]
+rotation_degrees = Vector3(-70, 0, 0)
+projection = 1
+size = 350.0
+
+[node name="HUD" type="Label" parent="."]
+offset_left = 20.0
+offset_top = 16.0
+theme_override_font_sizes/font_size = 18
+theme_override_colors/font_shadow_color = Color(0,0,0,1)
+
+[node name="Sun" type="DirectionalLight3D" parent="."]
+rotation_degrees = Vector3(-50, -30, 0)
+shadow_enabled = true
+directional_shadow_max_distance = 650.0

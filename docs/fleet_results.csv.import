@@ -1,0 +1,19 @@
+[remap]
+
+importer="csv_translation"
+type="Translation"
+uid="uid://dlx8eik5fbp8g"
+
+[deps]
+
+files=["res://docs/fleet_results.bots.translation", "res://docs/fleet_results.cells.translation", "res://docs/fleet_results.extra.translation", "res://docs/fleet_results.floors.translation", "res://docs/fleet_results.frames.translation", "res://docs/fleet_results.heavy.translation", "res://docs/fleet_results.idle.translation", "res://docs/fleet_results.max.translation", "res://docs/fleet_results.mean.translation", "res://docs/fleet_results.moving.translation", "res://docs/fleet_results.p95.translation", "res://docs/fleet_results.p99.translation", "res://docs/fleet_results.pending.translation", "res://docs/fleet_results.turns.translation", "res://docs/fleet_results.waiting.translation", "res://docs/fleet_results.rss.translation", "res://docs/fleet_results.private.translation", "res://docs/fleet_results.gpu.translation", "res://docs/fleet_results.warm.translation", "res://docs/fleet_results.device.translation", "res://docs/fleet_results.evictions.translation", "res://docs/fleet_results.late.translation", "res://docs/fleet_results.windows.translation"]
+
+source_file="res://docs/fleet_results.csv"
+dest_files=["res://docs/fleet_results.bots.translation", "res://docs/fleet_results.cells.translation", "res://docs/fleet_results.extra.translation", "res://docs/fleet_results.floors.translation", "res://docs/fleet_results.frames.translation", "res://docs/fleet_results.heavy.translation", "res://docs/fleet_results.idle.translation", "res://docs/fleet_results.max.translation", "res://docs/fleet_results.mean.translation", "res://docs/fleet_results.moving.translation", "res://docs/fleet_results.p95.translation", "res://docs/fleet_results.p99.translation", "res://docs/fleet_results.pending.translation", "res://docs/fleet_results.turns.translation", "res://docs/fleet_results.waiting.translation", "res://docs/fleet_results.rss.translation", "res://docs/fleet_results.private.translation", "res://docs/fleet_results.gpu.translation", "res://docs/fleet_results.warm.translation", "res://docs/fleet_results.device.translation", "res://docs/fleet_results.evictions.translation", "res://docs/fleet_results.late.translation", "res://docs/fleet_results.windows.translation"]
+
+[params]
+
+compress=1
+delimiter=0
+unescape_keys=false
+unescape_translations=true
