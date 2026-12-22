@@ -104,8 +104,33 @@ void heights() {
     t.water(1,{{{-5,0},{5,3}},1});
     check(near(t.depth(a.feet),1-a.feet.y) && t.depth({{0,1},2})==0,"river");
 }
+void steps() {
+    World w;
+    Terrain t(w);
+    Walker a;
+    w.wall(1,{{1,-1},{2,1}},{0,.16});
+    w.wall(2,{{2,-1},{3,1}},{0,.36});
+    auto walk = [&](Ability cfg, bool joint = false) {
+        check(t.spawn(a,{{},0},cfg),"step spawn");
+        a.joint = joint;
+        for (int i=0;i<60;++i) check(t.tick(a,{3,0}),"step tick");
+    };
+    Ability cfg;
+    walk(cfg);
+    check(a.feet.p.x<.69 && a.support==-1,"stepping opt-in");
+    cfg.step_height=.18;
+    walk(cfg);
+    check(a.support==1 && near(a.feet.y,.16) && a.feet.p.x<1.69,"step height limit");
+    walk(cfg,true);
+    check(a.support==1 && near(a.feet.y,.16) && a.feet.p.x<1.69,"joint step height limit");
+    w.wall(3,{{0,-1},{1.5,1}},{1.85,2});
+    walk(cfg);
+    check(a.feet.p.x<.69 && a.support==-1,"step headroom");
+    walk(cfg,true);
+    check(a.feet.p.x<.69 && a.support==-1,"joint step headroom");
+}
 int main() {
-    bridge(); actions(); heights();
+    bridge(); actions(); heights(); steps();
     std::cout << "Terrain and player checks passed\n";
 }
 

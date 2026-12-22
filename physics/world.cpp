@@ -435,9 +435,42 @@ std::vector<Id> World::nearby(Vec p, double r, Id exclude, Span vertical) const 
     return {result.begin(),result.end()};
 }
 
+// The highest tread touching the footprint carries the chassis. Only
+// published solids count, so a missing floor cannot snap a robot downstairs.
+double World::support_top(Vec p,double radius,double ceiling) const {
+    double floor=-INFINITY;
+    for (Id key:candidates(fixed,bounds(p,{},radius))) {
+        const double top=spans.at(key).top;
+        if (top<=ceiling+1e-8 && top>floor &&
+            length(p-closest(p,walls.at(key)))<radius-1e-7) floor=top;
+    }
+    return floor;
+}
+
+void World::prepare_step(Id id,Body& b,Vec& delta) {
+    const double r=b.shape.front().radius, y=b.vertical.bottom;
+    const double next=support_top(b.pos+delta,r,y+b.step_height);
+    if (next<y-b.step_height-1e-8) { delta={}; return; }
+    if (next<=y+1e-8 || support_top(b.pos,r,y)<y-1e-8) return;
+    const double cap=b.vertical.top+next-y;
+    // Check the vertical lift and the full raised sweep before enabling it.
+    if (cast(b.pos,{},r,id,{b.vertical.top,cap}).id ||
+        cast(b.pos,delta,r,id,{next,cap}).id) return;
+    b.vertical={next,cap};
+}
+
+void World::settle_step(Id id,Body& b) {
+    const double r=b.shape.front().radius, y=b.vertical.bottom;
+    const double floor=support_top(b.pos,r,y);
+    if (floor<y-1e-8 && floor>=y-b.step_height-1e-8 &&
+        !cast(b.pos,{},r-1e-7,id,{floor,y}).id)
+        b.vertical={floor,b.vertical.top+(floor-y)};
+}
+
 void World::drive(const std::map<Id,Motion*>& motors, const std::set<Id>& halted, Passenger* player) {
     std::map<Id,Move> moves;
-    const bool dense=use_flat && use_islands;
+    auto* guests = player ? player->guests : nullptr;
+    const bool dense=use_flat && use_islands && !guests;
     auto sync = [](const Body& b, Motion& motor) {
         motor.pose.y = b.vertical.bottom;
         motor.pose.x = b.pos.x;
@@ -454,11 +487,14 @@ void World::drive(const std::map<Id,Motion*>& motors, const std::set<Id>& halted
             if (bodyIt==bodies.end() || bodyIt->first!=id) throw std::out_of_range("missing motor body");
             if (player && id==player->platform) platformIndex=index;
         }
-        sync(dense ? bodyIt->second : bodies.at(id),*motor);
+        auto& chassis=dense ? bodyIt->second : bodies.at(id);
+        sync(chassis,*motor);
         const auto before = motor->state();
         motor->advance(halted.count(id) != 0);
         const auto& after = motor->state();
-        (dense ? work.motions[index] : moves[id]) = {{after.x-before.x,after.z-before.z},after.yaw-before.yaw};
+        auto& move=dense ? work.motions[index] : moves[id];
+        move={{after.x-before.x,after.z-before.z},after.yaw-before.yaw};
+        if (chassis.step_height>0) prepare_step(id,chassis,move.delta);
     }
     // Negative IDs are unavailable to externally registered bodies and walls.
     Vec offset, start;
@@ -482,6 +518,10 @@ void World::drive(const std::map<Id,Motion*>& motors, const std::set<Id>& halted
         bodies.emplace(actor,player->body);
         (dense ? work.motions[0] : moves[actor]) = player->motion;
     }
+    if (guests) for (auto& [id,g]:*guests) {
+        bodies.emplace(id,g.body);
+        moves[id]=g.motion;
+    }
     profile.mark(profile.drive);
     solve(moves,player ? player->platform : 0,dense);
     if (player) {
@@ -498,10 +538,19 @@ void World::drive(const std::map<Id,Motion*>& motors, const std::set<Id>& halted
             p.pos = p.pos+player->carry;
         }
     }
+    if (guests) {
+        for (auto& [id,g]:*guests) {
+            g.body=bodies.at(id);
+            bodies.erase(id);
+        }
+        index_bodies();
+    }
     bodyIt=bodies.begin();
     for (auto [id,motor] : motors) {
         if (dense) while (bodyIt->first<id) ++bodyIt;
-        sync(dense ? bodyIt->second : bodies.at(id),*motor);
+        auto& chassis=dense ? bodyIt->second : bodies.at(id);
+        if (chassis.step_height>0) settle_step(id,chassis);
+        sync(chassis,*motor);
     }
 }
 
@@ -938,7 +987,7 @@ void World::solve(std::map<Id,Move>& moves,Id platform,bool denseMotion) {
                 if (iteration==64 && state.size()<32 && use_constraints && use_propagation &&
                     use_islands && use_incremental && use_batch && use_frontier && bodies.size()>=256 &&
                     std::all_of(state.begin(),state.end(),[&](const SolverBody& s){
-                        return s.centered && s.id!=actor && small(s.pos);
+                        return s.centered && s.id!=actor && !s.node->body.creature && small(s.pos);
                     })) {
                     profile.mark(profile.response);
                     if (profile.enabled) ++profile.small_rescues;
@@ -952,7 +1001,7 @@ void World::solve(std::map<Id,Move>& moves,Id platform,bool denseMotion) {
                     ((diverse && workDone>6*state.size()) ||
                      iteration>=std::max(size_t{512},2*state.size()))) {
                     eligible=std::all_of(state.begin(),state.end(),[&](const SolverBody& s){
-                        return use_constraints ? s.id!=actor :
+                        return use_constraints ? s.id!=actor && !s.node->body.creature :
                             s.node->walls.empty() && (!pushing || s.node->body.capacity==0);
                     });
                     if (eligible) {
@@ -1185,13 +1234,20 @@ void World::solve(std::map<Id,Move>& moves,Id platform,bool denseMotion) {
                     auto transfer = [&](SolverBody& driver, SolverBody& passive, double speed) {
                         if (!pushing || driver.pushed || passive.pushed ||
                             driver.node->body.capacity < passive.node->body.mass) return false;
+                        auto& a=driver.node->body;
+                        auto& b=passive.node->body;
+                        if (a.creature && b.creature) return false;
+                        if ((a.creature || b.creature) && va<0 && vb>0 &&
+                            a.capacity-b.mass<=b.capacity-a.mass) return false;
+                        a.did_push=true;
                         passive.pushed=true;
                         if (profile.enabled) ++profile.transfers;
                         auto& d = passive.rest.delta;
                         d = d+n*(speed-d.dot(n));
                         return true;
                     };
-                    const bool player = source->id==actor || other==actor;
+                    const bool player = source->id==actor || other==actor ||
+                        source->node->body.creature || target->node->body.creature;
                     if (va < 0 && (vb <= 0 || player) && transfer(*source,*target,va)) return;
                     if (vb > 0 && (va >= 0 || player) && transfer(*target,*source,vb)) return;
                     const double shared = std::clamp(0.,va,vb);

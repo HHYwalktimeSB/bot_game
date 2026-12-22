@@ -2,6 +2,8 @@ extends "res://chunk_manager.gd"
 
 signal geometry_changed(cells: Array, revision: int)
 var edits := preload("res://geometry_edits.gd").new()
+const Housing = preload("res://house/stream_housing.gd")
+var housing: Housing
 
 func stage_geometry(id: Vector3i, replacement: Dictionary, expected: int) -> bool:
 	var old: Dictionary = edits.changes.get(id,{})
@@ -99,6 +101,9 @@ func _exit_tree() -> void:
 func _file(cell: Vector2i) -> String:
 	return _directory.path_join("%d_%d.bin" % [cell.x, cell.y])
 
+func wildlife_file(manual := false) -> String:
+	return _directory.path_join("wildlife_manual.bin" if manual else "wildlife.bin")
+
 # Write-through changes survive unload and normal or unexpected scene exit.
 func save_state(cell: Vector2i, state: Dictionary) -> Error:
 	if not active.has(cell) or active[cell].data.state == null:
@@ -123,6 +128,7 @@ func generate_cell(cell: Vector2i) -> Dictionary:
 		return data
 	city_layout.populate(data)
 	edits.apply(cell,data)
+	if housing: housing.prepare(data,edits)
 	data.state = {}
 	if FileAccess.file_exists(_file(cell)):
 		var file := FileAccess.open(_file(cell), FileAccess.READ)

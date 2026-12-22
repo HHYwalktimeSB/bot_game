@@ -117,7 +117,8 @@ bool Terrain::spawn(Walker& out, Point p, Ability cfg) const {
     for (double v : {p.p.x,p.p.z,p.y,cfg.radius,cfg.height,cfg.gravity,cfg.jump,cfg.climb,cfg.vault,cfg.max_slope})
         if (!std::isfinite(v)) return false;
     if (!(cfg.radius > tolerance && cfg.height > 0 && cfg.gravity > 0 && cfg.jump >= 0 &&
-          cfg.climb >= 0 && cfg.vault >= 0 && cfg.max_slope >= 0)) return false;
+          cfg.climb >= 0 && cfg.vault >= 0 && cfg.max_slope >= 0 &&
+          std::isfinite(cfg.step_height) && cfg.step_height >= 0)) return false;
     Walker a;
     a.ability = cfg;
     if (!clear(a,p,p)) return false;
@@ -241,6 +242,20 @@ bool Terrain::move(Walker& a, Vec velocity, double dt) const {
     for (int i=0; i<3 && norm(d)>tolerance; ++i) {
         auto hit = world.cast(p,d,a.ability.radius,0,volume(a,f.y),a.joint);
         if (!hit.id) { p = p+d; break; }
+        // Joint walkers also need the raised span before fleet collision
+        // resolution. Only static treads can initiate the lift.
+        if (a.ability.step_height > 0 && a.mode == Mode::Ground &&
+            world.spans.count(hit.id)) {
+            const double top = world.spans.at(hit.id).top;
+            const Point up{p,top}, across{p+d,top};
+            // Sweep both legs, including head clearance. Require a real landing.
+            if (top > f.y && top-f.y <= a.ability.step_height+tolerance &&
+                clear(a,{p,f.y},up) && clear(a,up,across) && grounded(a,across)) {
+                f = across;
+                settle(a,top);
+                return true;
+            }
+        }
         p = p+d*std::max(0.,hit.time-tolerance/norm(d));
         if (norm(hit.normal)<tolerance) break;
         d = (d-hit.normal*d.dot(hit.normal))*(1-hit.time);

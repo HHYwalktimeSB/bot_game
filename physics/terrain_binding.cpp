@@ -40,11 +40,11 @@ public:
         result["native_instructions"]=int64_t(native);
         return result;
     }
-    String add_program(int64_t id,const PackedByteArray& bytes,Vector2 home,bool collecting) {
+    String add_program(int64_t id,const PackedByteArray& bytes,Vector2 home,bool collecting,double bottom,double radius,double step_height) {
         auto guard=cache.write();
         if (bytes.is_empty() || bytes.size()>1048576 || !home.is_finite()) return "Invalid robot program or position";
         try {
-            fleet.add(id,{bytes.ptr(),bytes.ptr()+bytes.size()},{home.x,home.y},collecting);
+            fleet.add(id,{bytes.ptr(),bytes.ptr()+bytes.size()},{home.x,home.y},collecting,bottom,radius,step_height);
         } catch (const std::exception& e) { return String::utf8(e.what()); }
         return {};
     }
@@ -53,10 +53,10 @@ public:
         try { fleet.yard(layout); return true; }
         catch (const std::exception&) { return false; }
     }
-    bool add_resource(int64_t id,Rect2 rect,double height,int kind,double kg) {
+    bool add_resource(int64_t id,Rect2 rect,double height,int kind,double kg,double bottom) {
         auto guard=cache.write();
         if (!rect.is_finite() || !rect.has_area() || kind<=0 || kind>255 || !(kg>0)) return false;
-        try { fleet.box(id,box(rect),height,kind,kg); return true; }
+        try { fleet.box(id,box(rect),height,kind,kg,bottom); return true; }
         catch (const std::exception&) { return false; }
     }
     Array yard_shapes() const {
@@ -67,6 +67,7 @@ public:
             row["id"]=id;
             row["rect"]=Rect2(b.rect.lo.x,b.rect.lo.z,b.rect.hi.x-b.rect.lo.x,b.rect.hi.z-b.rect.lo.z);
             row["height"]=b.height;
+            row["bottom"]=b.bottom;
             auto it=fleet.resources().find(id);
             row["resource"]=it!=fleet.resources().end();
             row["visible"]=it==fleet.resources().end() || it->second.available;
@@ -78,6 +79,29 @@ public:
         auto guard=cache.write();
         try { fleet.input(id,left,right); return true; }
         catch (const std::out_of_range&) { return false; }
+    }
+    bool sensor_noise(int64_t id,int64_t seed) {
+        auto guard=cache.write();
+        return seed>=0 && seed<=UINT32_MAX && fleet.sensor_noise(id,uint32_t(seed));
+    }
+    Dictionary localization(int64_t id) const {
+        auto guard=cache.read();
+        Dictionary row;
+        try {
+            const auto p=fleet.localization(id);
+            row["x"]=p.x; row["y"]=p.y; row["z"]=p.z; row["yaw"]=p.yaw;
+        } catch (const std::out_of_range&) {}
+        return row;
+    }
+    PackedByteArray resource_frame(int64_t id) const {
+        auto guard=cache.read();
+        const auto bytes=fleet.resource_frame(id);
+        PackedByteArray frame;
+        if (!bytes.empty()) {
+            frame.resize(bytes.size());
+            std::copy(bytes.begin(),bytes.end(),frame.ptrw());
+        }
+        return frame;
     }
     void step_programs() {
         auto guard=cache.write();
@@ -198,7 +222,8 @@ public:
             if (!e.after.empty()) {
                 Dictionary plan=change["plan"];
                 e.value.rect=box(plan["footprint"]);
-                e.value.height=Vector3(plan["size"]).y;
+                e.value.height=plan.get("part_height",Vector3(plan["size"]).y);
+                e.value.bottom=plan.get("bottom",0.);
             }
             edits.push_back(std::move(e));
         }
@@ -208,7 +233,8 @@ public:
         std::vector<bot::Building> data;
         for (int i=0;i<plans.size();i++) {
             Dictionary b=plans[i];
-            data.push_back({int64_t(b["stable_id"]),box(b["footprint"]),Vector3(b["size"]).y});
+            data.push_back({int64_t(b["stable_id"]),box(b["footprint"]),
+                            double(b.get("part_height",Vector3(b["size"]).y)),double(b.get("bottom",0.))});
         }
         return cache.publish({cell.x,cell.y},data,limit<0 ? std::numeric_limits<size_t>::max() : size_t(limit));
     }
@@ -242,6 +268,7 @@ public:
             Dictionary item;
             item["rect"]=Rect2(b.rect.lo.x,b.rect.lo.z,b.rect.hi.x-b.rect.lo.x,b.rect.hi.z-b.rect.lo.z);
             item["height"]=b.height;
+            if (b.bottom!=0) item["bottom"]=b.bottom;
             item["refs"]=int64_t(cache.references(b.id));
             result[b.id]=item;
         }
@@ -293,6 +320,7 @@ public:
         cfg.climb = config.get("climb",cfg.climb);
         cfg.vault = config.get("vault",cfg.vault);
         cfg.max_slope = config.get("max_slope",cfg.max_slope);
+        cfg.step_height = config.get("step_height",cfg.step_height);
         if (!feet.is_finite() || !terrain.spawn(player,point(feet),cfg)) return false;
         controller = {};
         controller.standing = cfg.height;
@@ -302,6 +330,13 @@ public:
     bool configure_robot(int64_t id,bool heavy) {
         auto guard=cache.write();
         return bot::Controller::configure(world,id,heavy);
+    }
+    bool robot_at(Vector3 p, double radius) const {
+        if (!p.is_finite() || p.length_squared()>1e14 || !(radius>=0 && radius<=8)) return false;
+        auto guard=cache.read();
+        for (auto id:world.nearby({p.x,p.z},radius,0,{p.y,p.y+.8}))
+            if (world.is_mobile(id)) return true;
+        return false;
     }
     bool advance_world(Dictionary input) {
         auto guard=cache.write();
@@ -320,11 +355,54 @@ public:
         world.profile = {};
         world.profile.enabled = bool(input.get("_profile",false));
         if (world.profile.enabled) world.profile.last = bot::StepProfile::Clock::now();
-        return controller.advance(world,terrain,fleet,player,{{axis.x,axis.y},
+        Array rows=input.get("creatures",Array());
+        // Physical participants are bounded separately from stable population IDs.
+        if (rows.size()>256) return false;
+        bot::Guests guests;
+        constexpr bot::Id base=bot::Id{1}<<59;
+        for (int i=0;i<rows.size();++i) {
+            Dictionary row=rows[i];
+            int64_t id=row.get("id",0);
+            Vector2 origin=row.get("origin",Vector2());
+            Vector3 end=row.get("feet",Vector3());
+            Vector2 delta=Vector2(end.x,end.z)-origin;
+            double mass=row.get("mass",50.), capacity=row.get("capacity",90.);
+            if (id<1 || id>2147483647 || world.occupied(base+id) || guests.count(base+id) ||
+                !origin.is_finite() || !end.is_finite() || end.length_squared()>1e14 ||
+                delta.length_squared()>1 || !(mass>0 && mass<=1e6 && capacity>=0 && capacity<=1e6))
+                return false;
+            auto& g=guests[base+id];
+            g.body.creature=true;
+            // Keep sub-float motion across sustained contacts at large city coordinates.
+            Vector2 residual=row.get("residual",Vector2());
+            // At +/-32 km each float axis can round by 0.9765625 mm.
+            if (!residual.is_finite() || std::abs(residual.x)>.001 || std::abs(residual.y)>.001) return false;
+            g.body.pos={double(origin.x)+residual.x,double(origin.y)+residual.y};
+            g.body.mass=mass;
+            g.body.capacity=capacity;
+            // Leave a millimetre of clearance after Godot rounds city coordinates.
+            g.body.shape={{{},.401}};
+            // Recover the millimetre-aligned tread height after the Vector3
+            // float round trip (e.g. 0.48f would collide with its own support).
+            const double mm=std::round(double(end.y)*1000.)/1000.;
+            const double y=std::abs(mm-end.y)<1e-6 ? mm : double(end.y);
+            g.body.vertical={y,y+.8};
+            g.motion.delta={delta.x,delta.y};
+        }
+        if (!controller.advance(world,terrain,fleet,player,{{axis.x,axis.y},
             double(input.get("pack",0.)),double(input.get("climb",0.)),
             bool(input.get("jump",false)),bool(input.get("sprint",false)),
             bool(input.get("crouch",false)),bool(input.get("terminal",false)),
-            bool(input.get("vault",false))});
+            bool(input.get("vault",false)),bool(input.get("shove",false))},
+            guests.empty()?nullptr:&guests)) return false;
+        for (int i=0;i<rows.size();++i) {
+            Dictionary row=rows[i];
+            auto p=guests.at(base+int64_t(row["id"])).body.pos;
+            Vector2 result(p.x,p.z);
+            row["resolved"]=result;
+            row["residual"]=Vector2(p.x-result.x,p.z-result.y);
+        }
+        return true;
     }
     Dictionary step_profile() const {
         auto guard=cache.read();
@@ -470,12 +548,16 @@ protected:
         ClassDB::bind_method(D_METHOD("advance_world","input"),&TerrainSpace::advance_world);
         ClassDB::bind_method(D_METHOD("configure_robot","id","heavy"),&TerrainSpace::configure_robot);
         ClassDB::bind_method(D_METHOD("yard_shapes"),&TerrainSpace::yard_shapes);
+        ClassDB::bind_method(D_METHOD("robot_at","feet","radius"),&TerrainSpace::robot_at);
         ClassDB::bind_method(D_METHOD("snapshots"),&TerrainSpace::snapshots);
+        ClassDB::bind_method(D_METHOD("sensor_noise","id","seed"),&TerrainSpace::sensor_noise);
+        ClassDB::bind_method(D_METHOD("localization","id"),&TerrainSpace::localization);
+        ClassDB::bind_method(D_METHOD("resource_frame","id"),&TerrainSpace::resource_frame);
         ClassDB::bind_method(D_METHOD("step_programs"),&TerrainSpace::step_programs);
-        ClassDB::bind_method(D_METHOD("add_resource","id","rect","height","kind","kg"),&TerrainSpace::add_resource);
+        ClassDB::bind_method(D_METHOD("add_resource","id","rect","height","kind","kg","bottom"),&TerrainSpace::add_resource,DEFVAL(0.));
         ClassDB::bind_method(D_METHOD("radio","id","left","right"),&TerrainSpace::radio);
         ClassDB::bind_method(D_METHOD("load_yard","layout"),&TerrainSpace::load_yard);
-        ClassDB::bind_method(D_METHOD("add_program","id","bytes","home","collecting"),&TerrainSpace::add_program);
+        ClassDB::bind_method(D_METHOD("add_program","id","bytes","home","collecting","bottom","radius","step_height"),&TerrainSpace::add_program,DEFVAL(0.),DEFVAL(.8),DEFVAL(0.));
         ClassDB::bind_method(D_METHOD("cached_cells"),&TerrainSpace::cached_cells);
         ClassDB::bind_method(D_METHOD("cache_objects"),&TerrainSpace::cache_objects);
         ClassDB::bind_method(D_METHOD("cache_stats"),&TerrainSpace::cache_stats);

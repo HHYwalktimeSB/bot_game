@@ -8,7 +8,7 @@
 namespace bot {
 using Cell=std::pair<int,int>;
 using CellRange=std::pair<Cell,Cell>; // Inclusive lower and upper cells.
-struct Building { Id id; Box rect; double height; };
+struct Building { Id id; Box rect; double height; double bottom=0; };
 class GeometryCache {
     struct Entry {
         std::vector<Id> ids;

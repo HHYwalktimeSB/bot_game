@@ -80,3 +80,23 @@ func attach_colliders(tile: StaticBody3D, data: Dictionary) -> void:
 		collision.set_meta("building_id",plan.id)
 		tile.add_child(collision)
 
+
+# Opt-in district. Keep the city's road-facing lot transform and exclude reserved
+# sites and footprints narrower than the 9 m eaves.
+func residential_plans(city_id:int, count:int) -> Array:
+	var district:Dictionary = districts[city_id]
+	var radius:float = district.radius
+	var center:Vector2 = district.center
+	var plans := []
+	for plan in generator.buildings(Rect2(center-Vector2.ONE*radius,Vector2.ONE*radius*2)):
+		if plan.id.x != city_id or plan.kind_index >= 4 or minf(plan.size.x,plan.size.z)<9:
+			continue
+		var offset:Vector2 = plan.footprint.get_center()-center
+		plan.distance_sq = offset.length_squared()
+		plan.kind = "住宅"
+		plan.erase("kind_index")
+		plan.size = Vector3(8.2,8.4,8.2)
+		plan.footprint = Rect2(Vector2(plan.origin.x,plan.origin.z)-Vector2.ONE*4.1,Vector2.ONE*8.2)
+		plans.append(plan)
+	plans.sort_custom(func(a,b): return a.distance_sq < b.distance_sq)
+	return plans.slice(0,count)

@@ -2,6 +2,9 @@ extends RefCounted
 const Stream = preload("res://chunk_physics.gd")
 
 # Main-thread generation. TerrainSpace owns the native cells and shared shapes.
+const Population = preload("res://house/population.gd")
+var population: Population
+var wildlife_stepped := false
 var world := TerrainSpace.new()
 var stream: Stream
 var high_water := 128
@@ -33,6 +36,8 @@ var buildings: Dictionary:
 		return result
 
 static func lot_id(id: int) -> Vector3i:
+	if id & (1<<61):
+		return Vector3i((id>>48)&0x1fff,(((id>>28)+524288)&0xfffff)-524288,(((id>>8)+524288)&0xfffff)-524288)
 	return Vector3i((id >> 40) & 0xfffff, (((id >> 20)+524288)&0xfffff)-524288, ((id+524288)&0xfffff)-524288)
 
 func _init(source: Stream) -> void:
@@ -41,7 +46,7 @@ func _init(source: Stream) -> void:
 	source.geometry_changed.connect(_invalidate)
 
 func _invalidate(cells: Array, version: int) -> void:
-	var patched := version==revision+1 and version==stream.edits.version and not stream.edits.batch.is_empty() and world.edit_cells(stream.edits.batch)
+	var patched := not stream.housing and version==revision+1 and version==stream.edits.version and not stream.edits.batch.is_empty() and world.edit_cells(stream.edits.batch)
 	for cell in cells:
 		if not patched:
 			world.release_cell(cell,true)
@@ -62,9 +67,11 @@ func _publish_cell(cell: Vector2i, limit := -1) -> bool:
 	status = "Failed"
 	if data.get("state") == null:
 		return false
-	for plan in data.buildings:
-		plan.stable_id = stream.edits.stable_id(plan.id)
-	if not world.publish_cell(cell,data.buildings,limit):
+	if not stream.housing:
+		for plan in data.buildings:
+			plan.stable_id = stream.edits.stable_id(plan.id)
+	var objects: Array = stream.housing.shapes(data) if stream.housing else data.buildings
+	if not world.publish_cell(cell,objects,limit):
 		if limit>=0:
 			status = "Deferred"
 		return false
@@ -166,7 +173,7 @@ func prepare_player(point: Vector2, radius := 4.0) -> bool:
 
 func spawn_player(feet: Vector3) -> bool:
 	# Match the 5 m player sweep before the first tick, including the camera.
-	return prepare_player(Vector2(feet.x, feet.z),5.0) and world.spawn(feet)
+	return prepare_player(Vector2(feet.x, feet.z),5.0) and world.spawn(feet,{"step_height":.18} if stream.housing else {})
 
 func tick_player(velocity: Vector2, climb := 0.0) -> bool:
 	var state := world.state()
@@ -261,6 +268,13 @@ func advance_world(input: Dictionary) -> bool:
 	if state.is_empty():
 		return false
 	var feet: Vector3 = state.feet
+	# Reject invalid controls before consuming sounds or advancing AI timers.
+	if population:
+		var axis: Vector2 = input.get("move",Vector2.ZERO)
+		var pack := float(input.get("pack",0.))
+		if not axis.is_finite() or not is_finite(pack) or pack<0 or not is_finite(input.get("climb",0.)):
+			status = "Rejected"
+			return false
 	# Prepare the entire tick before running any VM. Keep the cells resident
 	# through commit, and undo only new publications if the controller rejects.
 	var added := []
@@ -269,6 +283,13 @@ func advance_world(input: Dictionary) -> bool:
 	if profile:
 		timings.geometry = Time.get_ticks_usec()-begin-timings.snapshot
 		begin = Time.get_ticks_usec()
+	var rows := []
+	if population:
+		if not population.prepare_motion(world,rows):
+			_rollback_cells(added)
+			return false
+		input = input.duplicate()
+		input.creatures = rows
 	if not world.advance_world(input):
 		_rollback_cells(added)
 		status = "Rejected"
@@ -276,6 +297,9 @@ func advance_world(input: Dictionary) -> bool:
 	if profile:
 		timings.native = Time.get_ticks_usec()-begin
 		begin = Time.get_ticks_usec()
+	if population:
+		if not population.finish_motion(world,rows): return false
+		wildlife_stepped = true
 	stream.production.tick(state.tick+1,(state.tick+1)/60.0)
 	_finish_step(profile)
 	if profile: timings.production_trim = Time.get_ticks_usec()-begin

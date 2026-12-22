@@ -9,6 +9,7 @@ struct Surface { double y, slope; };
 struct Ability {
     double radius = .32, height = 1.75, jump = 6, gravity = 18, max_slope = .7;
     double vault = 1.35, climb = 2.4;
+    double step_height = 0; // Optional grounded step over low static edges.
 };
 enum class Mode { Ground, Air, Vault, Ladder };
 struct Walker {

@@ -28,9 +28,14 @@ struct Body {
     std::vector<Circle> shape = {{{}, .8}};
     Span vertical{0,1};
     bool deck = false;
+    double step_height = 0;
+    bool creature = false, did_push = false;
 };
 struct Move { Vec delta; double turn = 0; };
+struct Guest { Body body; Move motion; };
+using Guests = std::map<Id,Guest>;
 struct Passenger {
+    Guests* guests = nullptr;
     Body body;
     Move motion;
     Id platform = 0;
@@ -82,6 +87,9 @@ class World {
     std::map<Id,Body> bodies;
     bool pushing;
     void index_bodies();
+    double support_top(Vec p,double radius,double ceiling) const;
+    void prepare_step(Id id,Body& body,Vec& delta);
+    void settle_step(Id id,Body& body);
     // One-based links survive vector growth. Hash collisions are filtered
     // by exact signed coordinates, including for sparse distant groups.
     template<class T> struct FlatGrid {
@@ -127,6 +135,7 @@ public:
     explicit World(bool enable_push = false) : pushing(enable_push) {}
     void wall(Id id, Box bounds, Span vertical = {});
     bool remove_wall(Id id);
+    bool is_mobile(Id id) const { return bodies.count(id)!=0; }
     bool occupied(Id id) const { return walls.count(id) || bodies.count(id); }
     void add(Id id, Body body);
     const Body& body(Id id) const { return bodies.at(id); }

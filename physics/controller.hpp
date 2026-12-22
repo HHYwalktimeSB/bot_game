@@ -8,7 +8,7 @@ namespace bot {
 struct Controls {
     Vec direction;
     double pack, climb;
-    bool jump, sprint, crouch, terminal, vault;
+    bool jump, sprint, crouch, terminal, vault, shove = false;
 };
 class Controller {
     static double length(Vec v) { return std::hypot(v.x,v.z); }
@@ -36,7 +36,7 @@ public:
     }
 
     // Stage the controller and walker before advancing any VM.
-    bool advance(World& world,Terrain& terrain,Fleet& fleet,Walker& player,Controls in) {
+    bool advance(World& world,Terrain& terrain,Fleet& fleet,Walker& player,Controls in, Guests* guests=nullptr) {
         if (!std::isfinite(in.pack) || in.pack<0 || !std::isfinite(in.climb)) return false;
         Walker a = player;
         auto c = *this;
@@ -68,10 +68,31 @@ public:
         a.joint = true;
         if (!terrain.tick(a,c.speed,blocked?0:std::clamp(in.climb,-1.,1.))) return false;
         a.joint = false;
+        // Keep a falling player above a moving creature until their footprints separate.
+        if (guests) for (const auto& [id,g]:*guests) {
+            const auto& b=g.body;
+            if (length(origin-b.pos)>=a.ability.radius+b.shape.front().radius) continue;
+            if (player.feet.y>=b.vertical.top && a.feet.y<b.vertical.top) {
+                a.feet.y=b.vertical.top;
+                a.velocity=0;
+                a.support=0;
+                a.mode=Mode::Air;
+            } else if (player.feet.y+player.ability.height<=b.vertical.bottom &&
+                       a.feet.y+a.ability.height>b.vertical.bottom) {
+                a.ability.height=player.ability.height;
+                c.crouched=crouched;
+                a.feet.y=b.vertical.bottom-a.ability.height;
+                a.velocity=0;
+                a.support=0;
+                a.mode=Mode::Air;
+            }
+        }
         Passenger p{};
         p.body.pos = origin;
         p.body.mass = 75+in.pack;
-        p.body.capacity = blocked ? 0 : 40;
+        p.guests = guests;
+        const bool shove = in.shove && grounded && !blocked && !action && stamina>=1 && length(in.direction)>0;
+        p.body.capacity = blocked ? 0 : shove ? 100 : 40;
         p.body.shape = {{{},a.ability.radius}};
         p.body.vertical = {a.feet.y,a.feet.y+a.ability.height};
         p.motion.delta = a.feet.p-origin;
@@ -80,6 +101,8 @@ public:
         world.pushing = true;
         fleet.advance(&p);
         world.pushing = old_push;
+        if (shove && p.body.did_push && length(p.body.pos-origin)>1e-7)
+            c.stamina = std::max(0.,(run ? c.stamina : stamina)-.25*effort);
         a.feet.p = p.body.pos;
         c.inherited = p.carry*60;
         c.load = p.platform ? p.body.mass : 0;

@@ -1,6 +1,14 @@
 extends Node3D
 
 @export var automated := false
+@export var residential := true
+const Population = preload("res://house/population.gd")
+@export_range(1,10000,1,"or_greater") var creature_count := 256
+@export_range(1,256) var creature_active_limit := 32
+var wildlife: Population
+var creature_views := {}
+var sound_marker: Node3D
+var wildlife_info: Label
 @export var world_seed := 42
 @export var count := 2
 @export var ticks := 240
@@ -9,8 +17,8 @@ extends Node3D
 @export_file("*.wasm") var program := "res://bin/drive.wasm"
 const WALL := 9000000
 @export var save_slot := "user://m35_demo"
-var stream := preload("res://chunk_physics.gd").new()
-var geo := preload("res://city_geometry.gd").new(stream)
+@onready var stream := preload("res://chunk_physics.gd").new()
+@onready var geo := preload("res://city_geometry.gd").new(stream)
 var home: Vector2
 var step := 0
 var accumulated := 0.0
@@ -176,6 +184,9 @@ func _ready() -> void:
 		finish("world setup")
 		return
 	home = stream.city_layout.districts[stream.city_layout.starter].center
+	if residential and not automated:
+		stream.housing = stream.Housing.new()
+		stream.geometry_changed.connect(refresh_views)
 	if not geo.spawn_player(Vector3(home.x,0,home.y)):
 		finish("spawn")
 		return
@@ -243,6 +254,9 @@ func _ready() -> void:
 				if not geo.world.add_wall(WALL+1+row*columns+col,Rect2(pos-Vector2(.6,.005),Vector2(1.2,.01)),0,3):
 					finish("obstacle placement")
 					return
+	if stream.housing and not start_wildlife():
+		finish("creature spawn")
+		return
 	if visuals:
 		$Camera.size = maxf(36.,maxf(half_pad.x,half_pad.y)*2+4) if mine else 28
 		if automated:
@@ -254,15 +268,106 @@ func _ready() -> void:
 		previous = current
 		display_frame(1)
 
+func refresh_views(changed: Array,_version: int) -> void:
+	for cell in changed:
+		if cells.has(cell):
+			cells[cell].queue_free()
+			cells.erase(cell)
+
+func start_wildlife() -> bool:
+	wildlife = Population.new()
+	if not wildlife.start(geo,home,creature_count,creature_active_limit): return false
+	geo.population = wildlife
+	if visuals:
+		sound_marker = Node3D.new()
+		add_child(sound_marker)
+		box(sound_marker,Vector3(.32,.32,.32),Color.CYAN)
+		wildlife_info = Label.new()
+		add_child(wildlife_info)
+		wildlife_info.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT)
+		wildlife_info.offset_left = 12
+		wildlife_info.offset_top = -66
+		show_wildlife()
+	return true
+
+func show_wildlife() -> void:
+	var player: Vector3 = geo.world.state().feet
+	for id in creature_views.keys():
+		if not wildlife.live.has(id) or wildlife.live[id].offline or wildlife.live[id].feet().distance_to(player)>=60.:
+			creature_views[id].hide()
+			creature_views[id].queue_free()
+			creature_views.erase(id)
+	for id in wildlife.spatial.active:
+		var p: Vector3 = wildlife.live[id].feet()
+		if wildlife.live[id].offline or p.distance_to(player)>=60.: continue
+		if not creature_views.has(id):
+			var node := Node3D.new()
+			add_child(node)
+			box(node,Vector3(.55,.8,.55),Color.ORANGE_RED)
+			creature_views[id] = node
+		var actor = wildlife.live[id]
+		var view: Node3D = creature_views[id]
+		view.position = p+Vector3.UP*.4
+		var mat: StandardMaterial3D = view.get_child(0).mesh.material
+		mat.albedo_color = Color.WHITE if actor.hit_until>wildlife.sim_tick else (Color.YELLOW if actor.strike_at else Color.ORANGE_RED)
+		view.scale.y = 1.2 if actor.strike_at else 1.
+	sound_marker.visible = wildlife.destination.is_finite() and wildlife.destination.distance_to(player)<60.
+	if sound_marker.visible: sound_marker.position = wildlife.destination+Vector3.UP*.4
+	var counts := wildlife.census()
+	var nearest := wildlife.nearest(player,INF,true)
+	var status := "No survivors" if wildlife.live.is_empty() else "No local creatures"
+	if nearest:
+		var a = wildlife.live[nearest]
+		status = "#%d %s %.1f m  HP %d" % [nearest,"BITE" if a.strike_at else a.Mode.keys()[a.mode],a.feet().distance_to(player),a.hp]
+	if wildlife.sim_tick < wildlife.notice_until: status = wildlife.notice
+	var source := "upstairs" if wildlife.destination.is_finite() else ("robot" if wildlife.beacon else "off")
+	if wildlife.player_hp<=0: status = "Defeated - R to respawn"
+	wildlife_info.modulate = Color.SALMON if wildlife.player_hp<=0 or wildlife.sim_tick<wildlife.hurt_until else Color.WHITE
+	wildlife_info.text = "HP %d/%d   F melee   Q push   %s   Local %d/%d   L0 idle %d / moving %d   Dead %d/%d\nB robot   G shout   N upstairs   X quiet   Beacon %s   K save / L load   H house   M district" % [
+		wildlife.player_hp,Population.PLAYER_HP,status,counts.active,wildlife.active_limit,counts.idle,counts.travelling,counts.dead,counts.initial,source]
+
 func _unhandled_key_input(event: InputEvent) -> void:
 	if done or not event.is_pressed() or event.is_echo(): return
 	if automated:
 		if event.keycode==KEY_P: paused = not paused
 		if event.keycode==KEY_N: single = true
 		return
+	if wildlife and wildlife.player_hp<=0:
+		if event.keycode==KEY_R and geo.spawn_player(Vector3(home.x,0,home.y)):
+			wildlife.player_hp = Population.PLAYER_HP
+			wildlife.hurt_until = wildlife.sim_tick+120
+			edges.clear()
+			if visuals:
+				capture()
+				previous = current
+		return
 	if event.keycode==KEY_T: terminal = not terminal
 	if event.keycode==KEY_SPACE: edges.jump = true
 	if event.keycode==KEY_E: edges.vault = true
+	if wildlife:
+		match event.keycode:
+			KEY_F: wildlife.swing_requested = true
+			KEY_K: wildlife.manual_slot(true)
+			KEY_L: wildlife.manual_slot(false)
+			KEY_DELETE:
+				if event.shift_pressed:
+					var id := wildlife.nearest(geo.world.state().feet,7.,true)
+					var error := wildlife.kill(id,"test") if id else ERR_DOES_NOT_EXIST
+					wildlife.notice = "Confirming #%d" % id if error==OK else error_string(error)
+					wildlife.notice_until = wildlife.sim_tick+180
+			KEY_B:
+				wildlife.beacon = not wildlife.beacon
+				wildlife.destination = Vector3.INF
+			KEY_G:
+				wildlife.destination = Vector3.INF
+				wildlife.pulse = true
+			KEY_N: wildlife.choose_house()
+			KEY_X:
+				wildlife.destination = Vector3.INF
+				wildlife.beacon = false
+			KEY_H, KEY_M:
+				Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+				get_tree().change_scene_to_file("res://house/creature.tscn" if event.keycode == KEY_H else "res://house/creature_district.tscn")
 
 func axis(a: Key,b: Key) -> float:
 	return float(Input.is_key_pressed(a))-float(Input.is_key_pressed(b))
@@ -282,7 +387,7 @@ func controls() -> Dictionary:
 	var turn := axis(KEY_RIGHT,KEY_LEFT)
 	geo.world.radio(2 if count>1 else 1,int((drive+turn)*1000),int((drive-turn)*1000))
 	var cmd := {"move":Vector2(axis(KEY_D,KEY_A),axis(KEY_S,KEY_W)),
-		"terminal":terminal,"sprint":Input.is_key_pressed(KEY_SHIFT),
+		"shove":Input.is_key_pressed(KEY_Q),"terminal":terminal,"sprint":Input.is_key_pressed(KEY_SHIFT),
 		"crouch":Input.is_key_pressed(KEY_CTRL)}
 	cmd.merge(edges)
 	if sequential_solver: cmd._sequential = true
@@ -314,7 +419,7 @@ func verify() -> void:
 			return
 
 func _process(delta: float) -> void:
-	if done: return
+	if done or (wildlife and wildlife.player_hp<=0): return
 	if warming:
 		var start := Time.get_ticks_usec()
 		var result := geo.warm_spawn()
@@ -352,6 +457,7 @@ func _process(delta: float) -> void:
 			profiles.append(row)
 		edges.clear()
 		step += 1
+		after_world_step()
 		if window_ticks>0 and (step%window_ticks==0 or step==ticks):
 			var first := step-1-(step-1)%window_ticks
 			var active := 0
@@ -370,10 +476,18 @@ func _process(delta: float) -> void:
 		if functional: verify()
 		if done: return
 		if visuals: capture()
+		if wildlife and wildlife.player_hp<=0:
+			accumulated = 0.
+			break
 		if automated and step==ticks:
 			finish()
 			return
 	if visuals: display_frame(1 if paused or fast else minf(1,accumulated))
+
+func after_world_step() -> void:
+	if wildlife and not geo.wildlife_stepped and not wildlife.simulate(geo.world): finish("creature geometry")
+	geo.wildlife_stepped = false
+	if wildlife and visuals: show_wildlife()
 
 func capture() -> void:
 	previous = current
@@ -401,6 +515,9 @@ func display_frame(alpha: float) -> void:
 			add_child(district)
 			district.build(data)
 			cells[key] = district
+	if wildlife:
+		var level := (2 if focus.y > 1.65 else 1) if $Camera.projection == Camera3D.PROJECTION_ORTHOGONAL else 3
+		for district in cells.values(): district.show_floors(level)
 	for id in current:
 		var row: Array = current[id]
 		if row[0].distance_squared_to(focus)>2500:

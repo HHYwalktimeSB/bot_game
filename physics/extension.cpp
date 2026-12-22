@@ -8,6 +8,7 @@
 using namespace godot;
 void register_terrain_space();
 void register_generator();
+void register_death_journal();
 
 class RobotVM : public RefCounted {
     GDCLASS(RobotVM, RefCounted)
@@ -164,6 +165,7 @@ extern "C" GDExtensionBool GDE_EXPORT bot_physics_init(
             GDREGISTER_CLASS(RobotVM);
             register_terrain_space();
             register_generator();
+            register_death_journal();
         }
     });
     init.set_minimum_library_initialization_level(MODULE_INITIALIZATION_LEVEL_SCENE);

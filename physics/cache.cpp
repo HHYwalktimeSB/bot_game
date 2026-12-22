@@ -68,7 +68,7 @@ bool GeometryCache::edit(const std::vector<Edit>& edits) {
     for (const auto& e:edits) {
         const auto& b=e.value;
         if (b.id<=0 || !ids.insert(b.id).second) return false;
-        if (!e.after.empty() && (!(b.height>0) || !std::isfinite(b.height) ||
+        if (!e.after.empty() && (!(b.height>0) || !std::isfinite(b.bottom) || !std::isfinite(b.bottom+b.height) || !(b.bottom+b.height>b.bottom) ||
             !(b.rect.lo.x<b.rect.hi.x && b.rect.lo.z<b.rect.hi.z))) return false;
         if (!objects.count(b.id) && world.occupied(b.id)) return false;
         for (auto key:e.before) delta[key][b.id]=false;
@@ -94,7 +94,7 @@ bool GeometryCache::edit(const std::vector<Edit>& edits) {
         const size_t refs=newRefs[b.id];
         if (it!=objects.end()) {
             const auto& old=it->second.value;
-            if (refs && old.height==b.height && old.rect.lo.x==b.rect.lo.x &&
+            if (refs && old.bottom==b.bottom && old.height==b.height && old.rect.lo.x==b.rect.lo.x &&
                 old.rect.lo.z==b.rect.lo.z && old.rect.hi.x==b.rect.hi.x && old.rect.hi.z==b.rect.hi.z) {
                 it->second.refs=refs;
                 continue;
@@ -104,7 +104,7 @@ bool GeometryCache::edit(const std::vector<Edit>& edits) {
             bytes-=sizeof(Shared);
         }
         if (refs) {
-            world.wall(b.id,b.rect,{0,b.height});
+            world.wall(b.id,b.rect,{b.bottom,b.bottom+b.height});
             objects.emplace(b.id,Shared{b,refs});
             bytes+=sizeof(Shared);
         }
@@ -133,13 +133,13 @@ bool GeometryCache::publish(Cell key,const std::vector<Building>& data,size_t li
     size_t cost=sizeof(Entry);
     for (auto& b:data) {
         auto r=b.rect;
-        if (b.id<=0 || !(b.height>0) || !std::isfinite(b.height) ||
+        if (b.id<=0 || !(b.height>0) || !std::isfinite(b.bottom) || !std::isfinite(b.bottom+b.height) || !(b.bottom+b.height>b.bottom) ||
             !(r.lo.x<r.hi.x && r.lo.z<r.hi.z) || !ids.insert(b.id).second) return false;
         auto i=objects.find(b.id);
         cost+=sizeof(Id)+(i==objects.end() ? sizeof(Shared) : 0);
         if (i==objects.end()) continue;
         const auto& old=i->second.value;
-        if (old.height!=b.height || old.rect.lo.x!=r.lo.x || old.rect.lo.z!=r.lo.z ||
+        if (old.bottom!=b.bottom || old.height!=b.height || old.rect.lo.x!=r.lo.x || old.rect.lo.z!=r.lo.z ||
             old.rect.hi.x!=r.hi.x || old.rect.hi.z!=r.hi.z) return false;
     }
     // Speculative loads must fit before any world geometry is mutated.
@@ -147,7 +147,7 @@ bool GeometryCache::publish(Cell key,const std::vector<Building>& data,size_t li
     std::vector<Id> added;
     try {
         for (auto& b:data) if (!objects.count(b.id)) {
-            world.wall(b.id,b.rect,{0,b.height});
+            world.wall(b.id,b.rect,{b.bottom,b.bottom+b.height});
             added.push_back(b.id);
         }
     } catch (const std::invalid_argument&) {

@@ -1,6 +1,14 @@
 extends Node3D
 
 const Layout = preload("res://wasteland_layout.gd")
+var upper := [[],[]]
+var cut := -1
+
+func show_floors(level: int) -> void:
+	if level == cut: return
+	cut = level
+	for i in upper.size():
+		for layer in upper[i]: layer.visible = level > i+1
 
 func block(rect: Rect2, bottom: float, height: float, tint: Color) -> void:
 	if not rect.has_area():
@@ -53,6 +61,10 @@ func build(data: Dictionary) -> void:
 			var line: Rect2 = site.strip.grow_individual(-2,-site.strip.size.y/2+0.4,-2,-site.strip.size.y/2+0.4)
 			block(line.intersection(data.bounds),0.04,0.01,Color.WHITE)
 	for plan in data.buildings:
+		if plan.has("house"):
+			if data.bounds.has_point(plan.footprint.get_center()):
+				data.housing.render(self,plan.house,upper)
+			continue
 		var color: Color = Color("b0c1cd") if plan.kind == "机场" else Layout.TYPES[plan.kind][1]
 		var h: float = plan.size.y
 		block(plan.part,0,h,color.darkened(0.12*plan.damage))
